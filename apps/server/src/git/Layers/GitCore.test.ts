@@ -1462,6 +1462,45 @@ it.layer(TestLayer)("git integration", (it) => {
         }),
     );
 
+    it.effect("uses non-interactive auth settings for background upstream refresh", () =>
+      Effect.gen(function* () {
+        const remote = yield* makeTmpDir();
+        const source = yield* makeTmpDir();
+        yield* git(remote, ["init", "--bare"]);
+
+        yield* initRepoWithCommit(source);
+        const initialBranch = (yield* listGitBranches({ cwd: source })).branches.find(
+          (branch) => branch.current,
+        )!.name;
+        yield* git(source, ["remote", "add", "origin", remote]);
+        yield* git(source, ["push", "-u", "origin", initialBranch]);
+
+        const realGitService = yield* GitService;
+        const fetchEnvs: Array<NodeJS.ProcessEnv | undefined> = [];
+        const core = yield* makeIsolatedGitCore({
+          execute: (input) => {
+            if (
+              input.args[0] === "fetch" &&
+              input.args[1] === "--quiet" &&
+              input.args[2] === "--no-tags"
+            ) {
+              fetchEnvs.push(input.env);
+            }
+            return realGitService.execute(input);
+          },
+        });
+
+        const details = yield* core.statusDetails(source);
+        expect(details.branch).toBe(initialBranch);
+        expect(fetchEnvs).toHaveLength(1);
+        expect(fetchEnvs[0]).toMatchObject({
+          GIT_TERMINAL_PROMPT: "0",
+          GIT_SSH_COMMAND: "ssh -oBatchMode=yes",
+          SSH_ASKPASS_REQUIRE: "never",
+        });
+      }),
+    );
+
     it.effect("prepares commit context by auto-staging and creates commit", () =>
       Effect.gen(function* () {
         const tmp = yield* makeTmpDir();
